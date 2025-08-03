@@ -26,7 +26,9 @@ public class AppStoreServerApiClientTest
             IssuerId,
             BundleId,
             AppStoreEnvironment.LocalTesting,
-            mockHttp.ToHttpClient()
+            mockHttp.ToHttpClient(),
+            null,
+            null
         );
     }
 

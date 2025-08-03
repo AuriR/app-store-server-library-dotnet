@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Web;
+using Microsoft.Extensions.Logging;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
 using Mimo.AppStoreServerLibrary.Exceptions;
@@ -14,23 +15,119 @@ namespace Mimo.AppStoreServerLibrary;
 /// <summary>
 /// Create an App Store Server API client
 /// </summary>
-/// <param name="signingKey">Your private key downloaded from App Store Connect</param>
-/// <param name="keyId">Your private key ID from App Store Connect</param>
-/// <param name="issuerId">Your issuer ID from the Keys page in App Store Connect</param>
-/// <param name="bundleId">Your app's bundle ID</param>
-/// <param name="environment">The environment to target</param>
-/// <param name="httpClient">An optional HttpClient instance to use for requests</param>
-public class AppStoreServerApiClient(
-    string signingKey,
-    string keyId,
-    string issuerId,
-    string bundleId,
-    AppStoreEnvironment environment,
-    HttpClient? httpClient = null
-)
+public class AppStoreServerApiClient
 {
+    #region Properties
+
     private static readonly Lazy<HttpClient> DefaultHttpClient = new(() => new HttpClient());
-    private readonly HttpClient httpClient = httpClient ?? DefaultHttpClient.Value;
+    private readonly HttpClient httpClient;
+    private string appleApiToken;
+    private readonly string _signingKey;
+    private readonly string _keyId;
+    private readonly string _issuerId;
+    private readonly string _bundleId;
+    private readonly AppStoreEnvironment _environment;
+    private readonly ILogger _logger;
+
+    /// <summary>
+    /// To enable logging.
+    /// </summary>
+    public bool LoggingEnabled { get; set; } = false;
+
+    #endregion
+
+    #region ctors
+
+    /// <summary>
+    /// Create an App Store Server API client
+    /// </summary>
+    /// <param name="signingKey">Your private key downloaded from App Store Connect</param>
+    /// <param name="keyId">Your private key ID from App Store Connect</param>
+    /// <param name="issuerId">Your issuer ID from the Keys page in App Store Connect</param>
+    /// <param name="bundleId">Your app's bundle ID</param>
+    /// <param name="environment">The environment to target</param>
+    /// <param name="httpClient">An optional HttpClient instance to use for requests</param>
+    /// <param name="logger">An optional logger so you can see calls being made and errors occurring</param>
+    public AppStoreServerApiClient(
+        string signingKey,
+        string keyId,
+        string issuerId,
+        string bundleId,
+        AppStoreEnvironment environment,
+        HttpClient? httpClient = null,
+        ILogger logger = null
+    )
+    {
+        _signingKey = signingKey;
+        _keyId = keyId;
+        _issuerId = issuerId;
+        _bundleId = bundleId;
+        _environment = environment;
+        this.httpClient = httpClient ?? DefaultHttpClient.Value;
+        _logger = logger;
+    }
+
+    /// <summary>
+    /// Create an App Store Server API client
+    /// </summary>
+    /// <param name="signingKey">Your private key downloaded from App Store Connect</param>
+    /// <param name="keyId">Your private key ID from App Store Connect</param>
+    /// <param name="issuerId">Your issuer ID from the Keys page in App Store Connect</param>
+    /// <param name="bundleId">Your app's bundle ID</param>
+    /// <param name="environment">The environment to target</param>
+    /// <param name="httpClient">An optional HttpClient instance to use for requests</param>
+    /// <param name="logger">An optional logger so you can see calls being made and errors occurring</param>
+    /// <param name="pregeneratedAppleApiKey">AN optional pre-generated Apple API key, in case you have to generate your API keys on Windows and deploy to Azure Windows, which doesn't fully support certain encryption packages</param>
+    public AppStoreServerApiClient(
+        string signingKey,
+        string keyId,
+        string issuerId,
+        string bundleId,
+        AppStoreEnvironment environment,
+        HttpClient? httpClient = null,
+        ILogger logger = null,
+        string pregeneratedAppleApiKey = null
+    )
+    {
+        _signingKey = signingKey;
+        _keyId = keyId;
+        _issuerId = issuerId;
+        _bundleId = bundleId;
+        _environment = environment;
+        this.httpClient = httpClient ?? DefaultHttpClient.Value;
+        _logger = logger;
+        appleApiToken = pregeneratedAppleApiKey;
+    }
+
+    /// <summary>
+    /// Create an App Store Server API client
+    /// </summary>
+    /// <param name="signingKey">Your private key downloaded from App Store Connect</param>
+    /// <param name="keyId">Your private key ID from App Store Connect</param>
+    /// <param name="issuerId">Your issuer ID from the Keys page in App Store Connect</param>
+    /// <param name="bundleId">Your app's bundle ID</param>
+    /// <param name="environment">The environment to target</param>
+    /// <param name="httpClient">An optional HttpClient instance to use for requests</param>
+    public AppStoreServerApiClient(
+        string signingKey,
+        string keyId,
+        string issuerId,
+        string bundleId,
+        AppStoreEnvironment environment,
+        HttpClient? httpClient = null
+    )
+    {
+        _signingKey = signingKey;
+        _keyId = keyId;
+        _issuerId = issuerId;
+        _bundleId = bundleId;
+        _environment = environment;
+        this.httpClient = httpClient ?? DefaultHttpClient.Value;
+    }
+
+    #endregion
+
+    #region API Call Handling
 
     /// <summary>
     /// Get the statuses for all of a customer’s auto-renewable subscriptions in your app.
@@ -141,27 +238,44 @@ public class AppStoreServerApiClient(
     /// </summary>
     public string GetApiToken()
     {
-        var prvKey = ECDsa.Create();
-        prvKey.ImportFromPem(signingKey);
-
-        var securityDescriptor = new SecurityTokenDescriptor
+        if (LoggingEnabled)
+            _logger?.LogDebug(
+                $"{nameof(AppStoreServerApiClient)} {nameof(GetApiToken)}: Importing from PEM with string '{_signingKey}'"
+            );
+        try
         {
-            IssuedAt = DateTime.UtcNow,
-            Expires = DateTime.UtcNow.AddHours(1),
-            Claims = new Dictionary<string, object>
+            var prvKey = ECDsa.Create();
+            prvKey.ImportFromPem(_signingKey);
+
+            var securityDescriptor = new SecurityTokenDescriptor
             {
-                { "iss", issuerId },
-                { "aud", "appstoreconnect-v1" },
-                { "bid", bundleId },
-            },
-            TokenType = "JWT",
-        };
+                IssuedAt = DateTime.UtcNow,
+                Expires = DateTime.UtcNow.AddHours(1),
+                Claims = new Dictionary<string, object>
+                {
+                    { "iss", _issuerId },
+                    { "aud", "appstoreconnect-v1" },
+                    { "bid", _bundleId },
+                },
+                TokenType = "JWT",
+            };
 
-        var securityKey = new ECDsaSecurityKey(prvKey) { KeyId = keyId };
+            var securityKey = new ECDsaSecurityKey(prvKey) { KeyId = _keyId };
 
-        securityDescriptor.SigningCredentials = new SigningCredentials(securityKey, "ES256");
+            securityDescriptor.SigningCredentials = new SigningCredentials(securityKey, "ES256");
 
-        return new JsonWebTokenHandler().CreateToken(securityDescriptor);
+            appleApiToken = new JsonWebTokenHandler().CreateToken(securityDescriptor);
+            return appleApiToken;
+        }
+        catch (Exception ex)
+        {
+            if (LoggingEnabled)
+                _logger?.LogError(
+                    ex.GetBaseException(),
+                    $"{nameof(AppStoreServerApiClient)} {nameof(GetApiToken)}: Importing failed. If this works locally but not when hosted, try a pre-generated token."
+                );
+            throw;
+        }
     }
 
     private async Task<TReturn?> MakeRequest<TReturn>(
@@ -173,9 +287,12 @@ public class AppStoreServerApiClient(
     )
         where TReturn : class
     {
-        string token = this.GetApiToken();
+        UriBuilder builder = new(_environment.BaseUrl) { Path = path };
 
-        UriBuilder builder = new(environment.BaseUrl) { Path = path };
+        if (LoggingEnabled)
+            _logger?.LogInformation(
+                $"{nameof(AppStoreServerApiClient)} {nameof(MakeRequest)}: Will make request: {builder.Uri}"
+            );
 
         if (queryParameters != null && queryParameters.Any())
         {
@@ -198,29 +315,41 @@ public class AppStoreServerApiClient(
             if (method == HttpMethod.Get)
             {
                 var request = new HttpRequestMessage(HttpMethod.Get, builder.Uri);
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", appleApiToken);
+                if (LoggingEnabled)
+                    _logger?.LogInformation(
+                        $"{nameof(AppStoreServerApiClient)} {nameof(MakeRequest)}: GET {builder.Uri}"
+                    );
                 httpResponse = await this.httpClient.SendAsync(request);
             }
             else if (method == HttpMethod.Post)
             {
                 var request = new HttpRequestMessage(HttpMethod.Post, builder.Uri);
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", appleApiToken);
                 request.Content = new StringContent(
                     JsonSerializer.Serialize(body, jsonOptions),
                     Encoding.UTF8,
                     "application/json"
                 );
+                if (LoggingEnabled)
+                    _logger?.LogInformation(
+                        $"{nameof(AppStoreServerApiClient)} {nameof(MakeRequest)}: POST {builder.Uri}"
+                    );
                 httpResponse = await this.httpClient.SendAsync(request);
             }
             else if (method == HttpMethod.Put)
             {
                 var request = new HttpRequestMessage(HttpMethod.Put, builder.Uri);
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", appleApiToken);
                 request.Content = new StringContent(
                     JsonSerializer.Serialize(body, jsonOptions),
                     Encoding.UTF8,
                     "application/json"
                 );
+                if (LoggingEnabled)
+                    _logger?.LogInformation(
+                        $"{nameof(AppStoreServerApiClient)} {nameof(MakeRequest)}: PUT {builder.Uri}"
+                    );
                 httpResponse = await this.httpClient.SendAsync(request);
             }
             else
@@ -228,6 +357,10 @@ public class AppStoreServerApiClient(
                 throw new NotSupportedException($"Method {method} not supported");
             }
 
+            if (LoggingEnabled)
+                _logger?.LogInformation(
+                    $"{nameof(AppStoreServerApiClient)} {nameof(MakeRequest)}: Response Code: {httpResponse.StatusCode}"
+                );
             string responseContent = await httpResponse.Content.ReadAsStringAsync();
 
             if (httpResponse.IsSuccessStatusCode)
@@ -244,4 +377,78 @@ public class AppStoreServerApiClient(
             throw new ApiException(ex.StatusCode, null, ex);
         }
     }
+
+    #endregion
+
+    #region Utility
+
+    /// <summary>
+    /// For exporting the API key to a string format that can be used in other environments. Azure Windows app services have problems with the PEM format, so this method is provided to generate a string that can be used directly. Run this from Windows and
+    /// then hard-coded in GetApiToken.
+    /// </summary>
+    /// <returns></returns>
+    public string GenerateApiTokenStringForExport(string base64EncodedCertWithoutBeginEndWrappers)
+    {
+        // Use a more robust approach for parsing PEM keys that works better on Azure Windows
+        var prvKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var keyBytes = Convert.FromBase64String(base64EncodedCertWithoutBeginEndWrappers);
+        prvKey.ImportPkcs8PrivateKey(keyBytes, out _);
+
+        var securityDescriptor = new SecurityTokenDescriptor
+        {
+            IssuedAt = DateTime.UtcNow,
+            Expires = DateTime.UtcNow.AddHours(1),
+            Claims = new Dictionary<string, object>
+            {
+                { "iss", _issuerId },
+                { "aud", "appstoreconnect-v1" },
+                { "bid", _bundleId },
+            },
+            TokenType = "JWT",
+        };
+
+        var securityKey = new ECDsaSecurityKey(prvKey) { KeyId = _keyId };
+
+        securityDescriptor.SigningCredentials = new SigningCredentials(securityKey, "ES256");
+
+        return new JsonWebTokenHandler().CreateToken(securityDescriptor);
+    }
+
+    /// <summary>
+    /// Manually parse a PEM-formatted private key to extract the raw key bytes.
+    /// This provides better compatibility with Azure App Service Windows environments.
+    /// </summary>
+    private byte[] ParsePemPrivateKey(string pemKey)
+    {
+        const string beginPrivateKey = "-----BEGIN PRIVATE KEY-----";
+        const string endPrivateKey = "-----END PRIVATE KEY-----";
+
+        var start = pemKey.IndexOf(beginPrivateKey, StringComparison.Ordinal);
+        if (start == -1)
+        {
+            throw new ArgumentException("Invalid PEM format: BEGIN PRIVATE KEY not found", nameof(pemKey));
+        }
+
+        start += beginPrivateKey.Length;
+        var end = pemKey.IndexOf(endPrivateKey, start, StringComparison.Ordinal);
+        if (end == -1)
+        {
+            throw new ArgumentException("Invalid PEM format: END PRIVATE KEY not found", nameof(pemKey));
+        }
+
+        var base64Key = pemKey.Substring(start, end - start).Replace("\r", "").Replace("\n", "").Replace(" ", "");
+
+        try
+        {
+            return Convert.FromBase64String(base64Key);
+        }
+        catch (FormatException ex)
+        {
+            if (LoggingEnabled)
+                _logger?.LogError($"Base64 decoding failed. Error: {ex.GetBaseException().Message}");
+            throw new ArgumentException("Invalid PEM format: Base64 decoding failed", nameof(pemKey), ex);
+        }
+    }
+
+    #endregion
 }
